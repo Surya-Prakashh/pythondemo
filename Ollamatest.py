@@ -24,6 +24,48 @@ end_load = time.time()
 print(f"✅ Model loaded successfully in {end_load - start_load:.2f} seconds.\n")
 
 # -----------------------------------------------------------
+# Optimization tweaks
+# -----------------------------------------------------------
+def optimize_model(model):
+    """Apply lightweight runtime optimizations to the loaded model.
+
+    - Puts model in eval mode
+    - Enables cuDNN benchmark where available
+    - Prefers cached key/value usage in generation
+    - Attempts to compile model with torch.compile() on PyTorch 2.x
+    Returns either the compiled model or the original model on failure.
+    """
+    try:
+        model.eval()
+    except Exception:
+        pass
+
+    try:
+        torch.backends.cudnn.benchmark = True
+    except Exception:
+        pass
+
+    try:
+        # prefer use_cache for faster generation when supported
+        if hasattr(model, "config"):
+            model.config.use_cache = True
+    except Exception:
+        pass
+
+    try:
+        if hasattr(torch, "compile"):
+            compiled = torch.compile(model)
+            return compiled
+    except Exception:
+        # compiling can fail for some models; ignore and continue
+        pass
+
+    return model
+
+# Apply basic optimizations to the model instance
+model = optimize_model(model)
+
+# -----------------------------------------------------------
 # 2. ASK USER FOR OCR TEXT
 # -----------------------------------------------------------
 print("📄 Please paste the OCR text of the invoice below.")
@@ -86,7 +128,12 @@ generation_kwargs = dict(
 print("\n⚡ Generating response...\n")
 start_gen = time.time()
 
-thread = threading.Thread(target=model.generate, kwargs=generation_kwargs)
+def _generate_in_thread(**kwargs):
+    # Ensure generation runs with inference-mode to reduce memory and disable grad
+    with torch.inference_mode():
+        model.generate(**kwargs)
+
+thread = threading.Thread(target=_generate_in_thread, kwargs=generation_kwargs)
 thread.start()
 
 for token in streamer:
@@ -95,3 +142,5 @@ for token in streamer:
 end_gen = time.time()
 
 print(f"\n\n⏱️ Generation completed in {end_gen - start_gen:.2f} seconds.")
+
+print("\n✅ Done.")
